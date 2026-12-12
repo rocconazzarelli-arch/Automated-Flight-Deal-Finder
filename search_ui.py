@@ -9,7 +9,7 @@ import locale
 from flight_utils import show_alert
 
 # =========================
-# 🌍 FIX LOCALE (CRITICO)
+# 🌍 LOCALE FIX (CRITICAL)
 # =========================
 try:
     locale.setlocale(locale.LC_ALL, "en_US.UTF-8")
@@ -77,7 +77,7 @@ def create_flight_search_ui():
     root.configure(bg=BG)
     root.resizable(False, False)
 
-    # 🎯 FIX tema ttk (importante)
+    # 🎯 ttk theme fix (important)
     style = ttk.Style()
     style.theme_use("default")
 
@@ -131,7 +131,7 @@ def create_flight_search_ui():
     row += 1
 
     # =========================
-    # 📅 DATE PICKERS (FIXATI)
+    # 📅 DATE PICKERS
     # =========================
     ttk.Label(panel, text="Departure Date").grid(row=row, column=0)
     row += 1
@@ -164,7 +164,7 @@ def create_flight_search_ui():
     row += 1
 
     # =========================
-    # 🔎 FILTRO AEROPORTI
+    # 🔎 AIRPORT FILTER
     # =========================
     def build_options(text):
         t = (text or "").lower().strip()
@@ -176,7 +176,7 @@ def create_flight_search_ui():
     dst_entry.bind("<KeyRelease>", lambda e: destination_combobox.configure(values=build_options(dst_entry.get())))
 
     # =========================
-    # ✅ VALIDAZIONE + SUBMIT
+    # ✅ VALIDATION + SUBMIT
     # =========================
     def on_confirm():
         nonlocal result

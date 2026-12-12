@@ -3,7 +3,7 @@ import os
 import urllib.parse
 
 
-def invio(messaggio):
+def send(message):
     token = os.getenv("PUSHOVER_TOKEN", "")
     user = os.getenv("PUSHOVER_USER", "")
 
@@ -18,7 +18,7 @@ def invio(messaggio):
         urllib.parse.urlencode({
             "token": token,
             "user": user,
-            "message": messaggio,
+            "message": message,
         }),
         {"Content-type": "application/x-www-form-urlencoded"},
     )

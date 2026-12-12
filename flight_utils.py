@@ -1,4 +1,4 @@
-# funzioni_utili_ricerca_voli.py
+"""Small helpers for dates, alerts and the browser."""
 import random
 import time
 from datetime import datetime, timedelta
@@ -12,21 +12,21 @@ from selenium.webdriver.support import expected_conditions as EC
 
 
 # ---------- Date helpers ----------
-def converti_data_testuale(selected_date: str) -> str:
+def date_in_words(selected_date: str) -> str:
     d = datetime.strptime(selected_date, "%Y-%m-%d")
     return d.strftime("%d %B %Y")
 
 
-def giorno_settimana(data_str: str) -> str:
-    d = datetime.strptime(data_str, "%Y-%m-%d")
+def weekday_name(date_text: str) -> str:
+    d = datetime.strptime(date_text, "%Y-%m-%d")
     return d.strftime("%A")
 
 
-def numero_a_nome_mese(numero_mese: int) -> str:
+def month_name(month_number: int) -> str:
     try:
-        return calendar.month_name[numero_mese]
+        return calendar.month_name[month_number]
     except IndexError:
-        return "Mese non valido"
+        return "Invalid month"
 
 
 def is_first_date_greater(date1: str, date2: str) -> bool:
@@ -38,9 +38,9 @@ def is_first_date_greater(date1: str, date2: str) -> bool:
         return False
 
 
-def aggiungi_giorni(data_str: str, ngiorni: int):
-    d = datetime.strptime(data_str, "%Y-%m-%d")
-    future = d + timedelta(days=ngiorni)
+def add_days(date_text: str, days: int):
+    d = datetime.strptime(date_text, "%Y-%m-%d")
+    future = d + timedelta(days=days)
     return future.strftime("%Y-%m-%d"), future.strftime("%A")
 
 
@@ -48,7 +48,7 @@ def find_year(month: int, day: int, weekday3: str):
     current_year = datetime.now().year
     weekdays_map = {'Mon': 0, 'Tue': 1, 'Wed': 2, 'Thu': 3, 'Fri': 4, 'Sat': 5, 'Sun': 6}
     if weekday3 not in weekdays_map:
-        raise ValueError("weekday deve essere tipo 'Mon', 'Tue', ...")
+        raise ValueError("weekday must look like 'Mon', 'Tue', ...")
     target = weekdays_map[weekday3]
 
     for year in range(current_year - 1, current_year + 2):
@@ -65,7 +65,7 @@ def find_year(month: int, day: int, weekday3: str):
 def show_alert(message: str):
     root = tk.Tk()
     root.withdraw()
-    messagebox.showerror("Errore", message)
+    messagebox.showerror("Error", message)
     root.destroy()
 
 
@@ -86,11 +86,11 @@ def move_random(driver, moves: int = 4):
 # ---------- SAFE “book” hook ----------
 def open_booking_provider_best_effort(driver, timeout: int = 20):
     """
-    Fa SOLO un click sul link “Prenota su …” se esiste e poi si ferma.
-    NON compila dati personali e NON procede al pagamento.
+    ONLY clicks the “Book on …” link, if there is one, and then stops.
+    It does NOT fill in personal details and does NOT go on to the payment.
     """
     wait = WebDriverWait(driver, timeout)
-    # prova vari testi: Kayak cambia provider
+    # try several texts: Kayak changes provider
     xpaths = [
         "//a[contains(., 'Prenota')]",
         "//a[contains(., 'Book')]",

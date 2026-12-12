@@ -2,16 +2,16 @@
 KAYAKBOT_LOOP_ADVANCED.py
 
 Roundtrip advanced version:
-- output separati per rotta
-- riuso file Excel/PNG esistenti
-- salvataggio di tutte le osservazioni utili
-- filtri (durata max, diretti opzionali)
-- score qualità/prezzo
-- foglio Summary Excel
+- separate outputs for each route
+- reuse of existing Excel/PNG files
+- every useful observation is saved
+- filters (longest duration, optional direct flights only)
+- quality/price score
+- Summary sheet in Excel
 - daily summary via Pushover
-- grafico PNG più leggibile
-- gestione robusta di StaleElementReferenceException
-- finestra di ricerca date configurabile
+- more readable PNG chart
+- robust handling of StaleElementReferenceException
+- configurable window of dates to search
 """
 
 # ============================================================
@@ -51,7 +51,6 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.chart import LineChart, Reference
 from openpyxl.chart.label import DataLabelList
 
-import notifications as invia
 
 
 # ============================================================
@@ -63,9 +62,9 @@ PUSHOVER_USER = os.getenv("PUSHOVER_USER", "")
 BOT_DISPLAY_NAME = "BOTFLIGHTS RT"
 
 EXCEL_SHEET_NAME = "Flights"
-CHART_TITLE = "Prezzo voli roundtrip"
+CHART_TITLE = "Round-trip flight prices"
 
-MAX_TOTAL_DURATION_MIN = None   # es. 900 = max 15h totali A/R
+MAX_TOTAL_DURATION_MIN = None   # e.g. 900 = at most 15 hours in total, both ways
 DIRECT_ONLY = False
 SAVE_ALL_OBSERVATIONS = True
 
@@ -74,11 +73,11 @@ DURATION_WEIGHT = 0.18
 
 DAILY_SUMMARY_HOUR = 21
 
-# Finestra di ricerca intorno alle date scelte
+# Search window around the chosen dates
 OUTBOUND_DELTA_DAYS = 5
 RETURN_DELTA_DAYS = 5
 
-# Gap minimo tra andata e ritorno per evitare date incoerenti
+# Smallest gap between departure and return, to avoid inconsistent dates
 MIN_STAY_DAYS = 1
 
 CAPTCHA_WAIT_TIMEOUT_SEC = 45
@@ -98,8 +97,8 @@ LAST_CONNECTION_LOSS_AT: Optional[datetime.datetime] = None
 LAST_CONNECTION_RESTORE_AT: Optional[datetime.datetime] = None
 HEADLESS_MODE = os.getenv("BOTFLIGHTS_HEADLESS", "auto").lower()
 
-# Tratte configurate manualmente per esecuzione da terminale/server.
-# Formato: partenza IATA, destinazione IATA, data andata, data ritorno, prezzo soglia.
+# Routes set by hand, for runs from a terminal or a server.
+# Format: departure IATA, destination IATA, departure date, return date, price threshold.
 MANUAL_ROUTES = [
     ("GRU", "MAO", "2026-07-04", "2026-07-13", 250),
     ("GRU", "SSA", "2026-06-18", "2026-06-21", 200),
@@ -155,12 +154,12 @@ def _percentile(sorted_values, q: float):
 
 def build_ml_dataset(rows):
     """
-    Costruisce un dataset pulito per la predizione:
-    - usa i minimi di round per evitare duplicati interni al singolo scrape
-    - scarta prezzi nulli / non numerici
-    - scarta prezzi assurdi
-    - scarta date troppo vicine/passate o troppo lontane
-    - raggruppa per days_to_flight usando il prezzo mediano
+    Builds a clean dataset for the prediction:
+    - uses the lowest price of each round, to avoid duplicates within one scrape
+    - drops empty or non-numeric prices
+    - drops absurd prices
+    - drops dates that are past, too close or too far away
+    - groups by days_to_flight using the median price
     """
     grouped = {}
     samples = []
@@ -181,7 +180,7 @@ def build_ml_dataset(rows):
         except Exception:
             continue
 
-        # filtri sensati
+        # sensible filters
         if not (1 <= days_to_flight <= 365):
             continue
 
@@ -206,7 +205,7 @@ def build_ml_dataset(rows):
         prices = sorted(grouped[days])
         n = len(prices)
 
-        # mediana robusta
+        # robust median
         if n % 2 == 1:
             median_price = prices[n // 2]
         else:
@@ -222,11 +221,11 @@ def build_ml_dataset(rows):
 def predict_price(rows):
     X, y, samples = build_ml_dataset(rows)
 
-    # pochi dati = niente forecast
+    # little data = no forecast
     if len(X) < 8:
         return None
 
-    # usa solo gli ultimi punti più rilevanti, se sono tanti
+    # when there are many points, use only the most relevant ones
     if len(X) > 120:
         X = X[-120:]
         y = y[-120:]
@@ -257,7 +256,7 @@ def predict_price(rows):
         blended = recent_anchor * (1.0 - blend_ratio) + trend_component * blend_ratio
         blended_preds.append(blended)
 
-    # clamp forte: niente numeri assurdi
+    # strong clamp: no absurd numbers
     p10 = _percentile(sorted_prices, 0.10) or hist_min
     p90 = _percentile(sorted_prices, 0.90) or hist_max
     lower_bound = max(30.0, hist_min * 0.80, p10 * 0.85)
@@ -266,8 +265,8 @@ def predict_price(rows):
     preds = np.clip(np.array(blended_preds, dtype=float), lower_bound, upper_bound)
     trend_delta_30 = preds[2] - current_price
     recent_volatility = float(np.std(recent_prices)) if len(recent_prices) >= 2 else 0.0
-    confidence = "Alta" if len(samples) >= 25 and recent_volatility <= 35 else (
-        "Media" if len(samples) >= 12 and recent_volatility <= 70 else "Bassa"
+    confidence = "High" if len(samples) >= 25 and recent_volatility <= 35 else (
+        "Medium" if len(samples) >= 12 and recent_volatility <= 70 else "Low"
     )
 
     return {
@@ -291,28 +290,28 @@ def build_ml_prediction_message(route_key_name: str, prediction: dict) -> str:
     trend_30d = prediction["trend_30d"]
 
     if trend_30d <= -40:
-        signal = "📉 Probabile discesa"
+        signal = "📉 Likely to fall"
     elif trend_30d >= 40:
-        signal = "📈 Probabile rialzo"
+        signal = "📈 Likely to rise"
     else:
-        signal = "➡️ Fascia stabile"
+        signal = "➡️ Stable range"
 
     return (
         f"🧠 ML Forecast {route_key_name}\n"
-        f"Round tratta: {prediction.get('rounds', 'N/A')}\n"
-        f"Controlli tratta: {prediction.get('checks', 'N/A')}\n"
-        f"Prezzo attuale stimato: {format_eur(prediction['current_est'])}\n"
-        f"Baseline recente: {format_eur(prediction['recent_anchor'])}\n"
-        f"Giorni al volo attuali: {prediction['current_days_to_flight']}\n"
-        f"Media storica: {format_eur(prediction['avg'])}\n"
-        f"Range storico: {format_eur(prediction['min'])} - {format_eur(prediction['max'])}\n"
-        f"Punti modello: {prediction['points']}\n"
-        f"Volatilità recente: {format_eur(prediction['volatility'])}\n"
-        f"Affidabilità: {prediction['confidence']}\n\n"
-        f"Stima 7g: {format_eur(prediction['7d'])}\n"
-        f"Stima 14g: {format_eur(prediction['14d'])}\n"
-        f"Stima 30g: {format_eur(prediction['30d'])}\n\n"
-        f"Segnale: {signal}"
+        f"Route rounds: {prediction.get('rounds', 'N/A')}\n"
+        f"Route checks: {prediction.get('checks', 'N/A')}\n"
+        f"Estimated price now: {format_eur(prediction['current_est'])}\n"
+        f"Recent baseline: {format_eur(prediction['recent_anchor'])}\n"
+        f"Days to the flight: {prediction['current_days_to_flight']}\n"
+        f"Historical average: {format_eur(prediction['avg'])}\n"
+        f"Historical range: {format_eur(prediction['min'])} - {format_eur(prediction['max'])}\n"
+        f"Model points: {prediction['points']}\n"
+        f"Recent volatility: {format_eur(prediction['volatility'])}\n"
+        f"Confidence: {prediction['confidence']}\n\n"
+        f"Estimate, 7 days: {format_eur(prediction['7d'])}\n"
+        f"Estimate, 14 days: {format_eur(prediction['14d'])}\n"
+        f"Estimate, 30 days: {format_eur(prediction['30d'])}\n\n"
+        f"Signal: {signal}"
     )
 
 def pushover_send(
@@ -323,7 +322,7 @@ def pushover_send(
     sound: Optional[str] = None,
 ) -> None:
     if not PUSHOVER_TOKEN or not PUSHOVER_USER:
-        print("⚠️ Pushover non configurato: mancano PUSHOVER_TOKEN o PUSHOVER_USER.")
+        print("⚠️ Pushover is not configured: PUSHOVER_TOKEN or PUSHOVER_USER is missing.")
         return
 
     title = str(title or "Alert")
@@ -371,9 +370,9 @@ def notify_startup_once() -> None:
 
     STARTUP_NOTIFICATION_SENT = True
     try:
-        pushover_send("🚀 KAYAK BOT (ROUNDTRIP ADVANCED) AVVIATO 🚀", title="BOTFLIGHTS RT")
+        pushover_send("🚀 KAYAK BOT (ROUNDTRIP ADVANCED) STARTED 🚀", title="BOTFLIGHTS RT")
     except Exception as exc:
-        print(f"⚠️ Notifica avvio non inviata: {exc}")
+        print(f"⚠️ Start notification not sent: {exc}")
 
 
 # ============================================================
@@ -524,9 +523,9 @@ def bool_from_any(x) -> bool:
 
 def extract_round_min_points(rows: List[dict]) -> List[dict]:
     """
-    Restituisce un punto per ogni round (ROUND_ID), scegliendo
-    il prezzo minimo del round. In caso di pari prezzo, sceglie
-    la riga con score migliore.
+    Returns one point for each round (ROUND_ID), picking
+    the lowest price of the round. When prices are equal it picks
+    the row with the better score.
     """
     grouped: Dict[str, dict] = {}
 
@@ -684,18 +683,18 @@ def detect_low_price_signal(history_rows: List[dict], candidate_price: Optional[
 
 
 def build_low_price_alert_message(route_key_name: str, dep: str, ret: str, signal: Dict) -> str:
-    label = "🔥 Prezzo eccezionale" if signal["severity"] == "strong" else "💡 Prezzo molto interessante"
+    label = "🔥 Exceptional price" if signal["severity"] == "strong" else "💡 Very good price"
     return (
         f"{label} {route_key_name}\n"
-        f"Andata: {dep}\n"
-        f"Ritorno: {ret}\n"
-        f"Prezzo round: {format_eur(signal['candidate_price'])}\n"
-        f"Min storico round: {format_eur(signal['hist_min'])}\n"
-        f"Media storica round: {format_eur(signal['hist_avg'])}\n"
-        f"P10 storico: {format_eur(signal['p10'])}\n"
-        f"P25 storico: {format_eur(signal['p25'])}\n"
-        f"Vantaggio vs media: {signal['avg_discount_pct']}%\n"
-        f"Round storici usati: {signal['history_points']}"
+        f"Departure: {dep}\n"
+        f"Return: {ret}\n"
+        f"Price this round: {format_eur(signal['candidate_price'])}\n"
+        f"Lowest so far: {format_eur(signal['hist_min'])}\n"
+        f"Average so far: {format_eur(signal['hist_avg'])}\n"
+        f"Historical P10: {format_eur(signal['p10'])}\n"
+        f"Historical P25: {format_eur(signal['p25'])}\n"
+        f"Below the average by: {signal['avg_discount_pct']}%\n"
+        f"Past rounds used: {signal['history_points']}"
     )
 
 
@@ -731,12 +730,12 @@ def _has_visible_elements(driver, by, selector: str) -> bool:
 
 def is_captcha_page(driver) -> bool:
     """
-    Rileva solo challenge interattive da risolvere manualmente:
+    Detects only interactive challenges that must be solved by hand:
     - Arkose/FunCaptcha
     - GeeTest / slider captcha
-    - hCaptcha/reCAPTCHA challenge frame visibile
+    - visible hCaptcha/reCAPTCHA challenge frame
 
-    Evita match generici su testo pagina per ridurre i falsi positivi.
+    Avoids generic matches on the page text, to reduce false positives.
     """
     iframe_checks = [
         "iframe[src*='arkoselabs']",
@@ -820,12 +819,12 @@ def save_timeout_debug_snapshot(driver, route_name: str, dep: str, ret: str) -> 
     try:
         driver.save_screenshot(str(png_path))
     except Exception as exc:
-        print(f"⚠️ Screenshot timeout non salvato: {exc}")
+        print(f"⚠️ Timeout screenshot not saved: {exc}")
 
     try:
         html_path.write_text(driver.page_source or "", encoding="utf-8", errors="ignore")
     except Exception as exc:
-        print(f"⚠️ HTML timeout non salvato: {exc}")
+        print(f"⚠️ Timeout HTML not saved: {exc}")
 
     try:
         body_text = driver.find_element(By.TAG_NAME, "body").text
@@ -841,7 +840,7 @@ def save_timeout_debug_snapshot(driver, route_name: str, dep: str, ret: str) -> 
         pass
 
     snippet = re.sub(r"\s+", " ", body_text).strip()[:500]
-    print(f"🧪 Debug timeout salvato: {png_path} | {html_path}")
+    print(f"🧪 Timeout debug files saved: {png_path} | {html_path}")
     print(f"🧪 Page title: {title}")
     print(f"🧪 Current URL: {current_url}")
     if snippet:
@@ -852,11 +851,11 @@ def handle_captcha_if_present(driver, route_name: str) -> bool:
     if not is_captcha_page(driver):
         return False
 
-    print(f"⚠️ CAPTCHA puzzle rilevato su {route_name}. Risolvilo nel browser: il bot resta in attesa.")
+    print(f"⚠️ CAPTCHA puzzle found on {route_name}. Solve it in the browser: the bot is waiting.")
     screenshot_path = save_captcha_screenshot(driver, route_name)
     try:
         pushover_send(
-            f"⚠️ CAPTCHA puzzle rilevato su {route_name}. Risoluzione in corso... il bot poi riparte automaticamente.",
+            f"⚠️ CAPTCHA puzzle found on {route_name}. Waiting for it to be solved, then the bot restarts by itself.",
             attachment_path=screenshot_path,
             title=f"Captcha {route_name}",
         )
@@ -865,10 +864,10 @@ def handle_captcha_if_present(driver, route_name: str) -> bool:
 
     solved = wait_until_captcha_solved(driver, timeout=CAPTCHA_WAIT_TIMEOUT_SEC)
     if solved:
-        print(f"✅ CAPTCHA risolto su {route_name}. Riprendo automaticamente il controllo della pagina.")
+        print(f"✅ CAPTCHA solved on {route_name}. Checking the page again.")
         try:
             pushover_send(
-                f"✅ CAPTCHA risolto su {route_name}. Il bot ha ripreso automaticamente il controllo della pagina.",
+                f"✅ CAPTCHA solved on {route_name}. The bot is checking the page again.",
                 title=f"Captcha OK {route_name}",
             )
         except Exception:
@@ -883,7 +882,7 @@ def collect_valid_items_best_effort(driver) -> List[Dict]:
         items = collect_results_roundtrip(driver)
     except Exception:
         return []
-    return [it for it in items if it.get("prezzo_int") is not None]
+    return [it for it in items if it.get("price_int") is not None]
 
 
 def log_round_status(route_name: str, dep: str, ret: str, status: str, detail: str = "") -> None:
@@ -941,7 +940,7 @@ def notify_connection_lost_if_needed(route_name: str, dep: str, ret: str) -> Non
     try:
         pushover_send(message, title="BOTFLIGHTS offline", priority=1, sound="siren")
     except Exception as exc:
-        print(f"⚠️ Notifica perdita connessione non inviata: {exc}")
+        print(f"⚠️ Connection-lost notification not sent: {exc}")
 
 
 def notify_connection_restored_if_needed(route_name: str, dep: str, ret: str) -> None:
@@ -973,18 +972,18 @@ def notify_connection_restored_if_needed(route_name: str, dep: str, ret: str) ->
     try:
         pushover_send(message, title="BOTFLIGHTS online", priority=0, sound="magic")
     except Exception as exc:
-        print(f"⚠️ Notifica ripristino connessione non inviata: {exc}")
+        print(f"⚠️ Connection-restored notification not sent: {exc}")
 
 
 def wait_until_connection_restored(route_name: str, dep: str, ret: str) -> None:
-    print("🌐 Connessione assente. Il bot entra in attesa finché la rete non torna disponibile.")
-    log_round_status(route_name, dep, ret, "NO_CONNECTION", "connessione assente, attendo ripristino rete")
+    print("🌐 No connection. The bot waits until the network is back.")
+    log_round_status(route_name, dep, ret, "NO_CONNECTION", "no connection, waiting for the network")
     notify_connection_lost_if_needed(route_name, dep, ret)
 
     while True:
         if has_internet_connection():
-            print("✅ Connessione ripristinata. Riprendo automaticamente il bot.")
-            log_round_status(route_name, dep, ret, "CONNECTION_OK", "connessione ripristinata, riprendo il loop")
+            print("✅ Connection restored. The bot continues.")
+            log_round_status(route_name, dep, ret, "CONNECTION_OK", "connection restored, continuing the loop")
             notify_connection_restored_if_needed(route_name, dep, ret)
             return
 
@@ -1014,7 +1013,7 @@ def put_route_in_captcha_cooldown(route_data: Dict, route_name: str, reason: str
     route_data[route_name]["cooldown_until"] = until
     route_data[route_name]["captcha_count"] = int(route_data[route_name].get("captcha_count", 0)) + 1
     minutes = int(round(CAPTCHA_ROUTE_COOLDOWN_SEC / 60))
-    print(f"🧊 {route_name} in cooldown {minutes} min dopo captcha ({reason}).")
+    print(f"🧊 {route_name} cooling down for {minutes} min after a captcha ({reason}).")
 
 
 def wait_for_results(driver, wait: WebDriverWait):
@@ -1035,7 +1034,7 @@ def wait_for_results(driver, wait: WebDriverWait):
         except Exception as e:
             last = e
 
-    raise TimeoutException("Risultati non trovati / pagina bloccata.") from last
+    raise TimeoutException("Results not found / page blocked.") from last
 
 
 def _first_text(el, selectors: List[Tuple[str, str]]) -> str:
@@ -1103,12 +1102,12 @@ def collect_results_roundtrip(driver):
             ("css", "div.e2GB-price-text"),
             ("xpath", "//*[contains(@class,'price-text')]"),
         ]
-        prezzi = _all_texts(driver, price_selectors)
-        for raw in prezzi:
+        raw_prices = _all_texts(driver, price_selectors)
+        for raw in raw_prices:
             p = parse_price_to_int(raw)
             item = {
-                "prezzo_raw": raw,
-                "prezzo_int": p,
+                "price_raw": raw,
+                "price_int": p,
                 "opa": "", "oaa": "", "opr": "", "oar": "",
                 "da": "", "dr": "",
                 "da_min": None, "dr_min": None, "total_duration_min": None,
@@ -1136,13 +1135,13 @@ def collect_results_roundtrip(driver):
 
             c = fresh_cards[idx]
 
-            prezzo_raw = _first_text(c, [
+            price_raw = _first_text(c, [
                 ("css", "div.f8F1-price-text"),
                 ("css", "div.e2GB-price-text"),
                 ("xpath", ".//*[contains(@class,'price-text')]"),
                 ("xpath", ".//*[contains(., '€') and (contains(., '0') or contains(., '1') or contains(., '2') or contains(., '3') or contains(., '4') or contains(., '5') or contains(., '6') or contains(., '7') or contains(., '8') or contains(., '9'))]"),
             ])
-            prezzo_int = parse_price_to_int(prezzo_raw)
+            price_int = parse_price_to_int(price_raw)
 
             time_elements = c.find_elements(
                 By.XPATH,
@@ -1201,11 +1200,11 @@ def collect_results_roundtrip(driver):
             is_direct_return = is_direct_flight(dr, com)
             is_direct = is_direct_outbound and is_direct_return
 
-            score = compute_quality_score(prezzo_int, total_duration_min)
+            score = compute_quality_score(price_int, total_duration_min)
 
             item = {
-                "prezzo_raw": prezzo_raw,
-                "prezzo_int": prezzo_int,
+                "price_raw": price_raw,
+                "price_int": price_int,
                 "opa": opa, "oaa": oaa, "opr": opr, "oar": oar,
                 "da": da, "dr": dr,
                 "da_min": da_min,
@@ -1220,10 +1219,10 @@ def collect_results_roundtrip(driver):
                 results.append(item)
 
         except StaleElementReferenceException:
-            print(f"⚠️ Card {idx} diventata stale, la salto.")
+            print(f"⚠️ Card {idx} became stale, skipping it.")
             continue
         except Exception as e:
-            print(f"⚠️ Errore parsing card {idx}: {e}")
+            print(f"⚠️ Error while parsing card {idx}: {e}")
             continue
 
     return results
@@ -1281,14 +1280,14 @@ def render_price_chart_png(rows: List[dict], png_path: str, title: str) -> None:
     fig.patch.set_facecolor("white")
     ax.set_facecolor("white")
 
-    # Colori eleganti
+    # Elegant colours
     main_color = "#2F6DB2"
     best_color = "#E67E22"
     min_marker_color = "#C0392B"
     last_marker_color = "#1F7A4D"
     fill_color = "#DCEAF7"
 
-    # Area tra minimo storico e serie reale
+    # Area between the lowest price so far and the actual series
     ax.fill_between(
         xs,
         running_best,
@@ -1300,29 +1299,29 @@ def render_price_chart_png(rows: List[dict], png_path: str, title: str) -> None:
         zorder=1
     )
 
-    # Linea prezzo round
+    # Price line of each round
     ax.plot(
         xs, ys,
         color=main_color,
         linewidth=2.6,
         alpha=0.95,
         solid_capstyle="round",
-        label="Minimo per round",
+        label="Lowest per round",
         zorder=3
     )
 
 
-    # Linea trend (smooth)
+    # Trend line (smooth)
     ax.plot(        
         xs, smooth_ys,
         linewidth=2.0,
         alpha=0.35,
         color="#1B3A57",
-        label="Trend breve",
+        label="Short trend",
         zorder=2.5
     )
 
-    # Marker discreti
+    # Discreet markers
     ax.scatter(
         xs, ys,
         s=22,
@@ -1331,18 +1330,18 @@ def render_price_chart_png(rows: List[dict], png_path: str, title: str) -> None:
         zorder=4
     )
 
-    # Minimo storico progressivo
+    # Running lowest price
     ax.plot(
         xs, running_best,
         linestyle=(0, (4, 3)),
         linewidth=1.8,
         color=best_color,
         alpha=0.95,
-        label="Minimo storico",
+        label="Lowest so far",
         zorder=2
     )
 
-    # Evidenzia min assoluto e ultimo
+    # Highlights the absolute lowest and the latest
     ax.scatter(
         [xs[min_idx]], [ys[min_idx]],
         s=150,
@@ -1363,10 +1362,10 @@ def render_price_chart_png(rows: List[dict], png_path: str, title: str) -> None:
         zorder=6
     )
 
-    # Annotazione minimo assoluto
+    # Note on the absolute lowest
     ax.annotate(
         (
-            f"Min assoluto\n"
+            f"Lowest of all\n"
             f"{int(ys[min_idx])} €\n"
             f"{min_p['ga']} / {min_p['gr']}"
         ),
@@ -1390,10 +1389,10 @@ def render_price_chart_png(rows: List[dict], png_path: str, title: str) -> None:
         )
     )
 
-    # Annotazione ultimo round
+    # Note on the latest round
     ax.annotate(
         (
-            f"Ultimo round\n"
+            f"Latest round\n"
             f"{int(ys[last_idx])} €\n"
             f"{last_p['ga']} / {last_p['gr']}"
         ),
@@ -1417,11 +1416,11 @@ def render_price_chart_png(rows: List[dict], png_path: str, title: str) -> None:
         )
     )
 
-    # Titolo + sottotitolo
+    # Title and subtitle
     route_txt = f"{min_p['ga'].split()[0]} → {min_p['gr'].split()[0]}" if min_p.get("ga") and min_p.get("gr") else ""
     subtitle = (
-        f"Osservazioni aggregate per round · "
-        f"{len(points)} round osservati"
+        f"Observations grouped by round · "
+        f"{len(points)} rounds observed"
     )
 
     ax.set_title(title, pad=22, weight="semibold")
@@ -1435,10 +1434,10 @@ def render_price_chart_png(rows: List[dict], png_path: str, title: str) -> None:
         color="#666666"
     )
 
-    ax.set_xlabel("Momento della ricerca", labelpad=10)
-    ax.set_ylabel("Prezzo minimo round (€)", labelpad=10)
+    ax.set_xlabel("Time of the search", labelpad=10)
+    ax.set_ylabel("Lowest price of the round (€)", labelpad=10)
 
-    # Formattazione assi
+    # Axis formatting
     ax.yaxis.set_major_formatter(FuncFormatter(lambda v, pos: f"{int(v)} €"))
     ax.yaxis.set_major_locator(MaxNLocator(nbins=7))
 
@@ -1452,11 +1451,11 @@ def render_price_chart_png(rows: List[dict], png_path: str, title: str) -> None:
     ax.xaxis.set_major_locator(locator)
     ax.xaxis.set_major_formatter(formatter)
 
-    # Griglia elegante
+    # Elegant grid
     ax.grid(axis="y", alpha=0.18, linewidth=0.8)
     ax.grid(axis="x", alpha=0.05, linewidth=0.6)
 
-    # Spines pulite
+    # Clean spines
     for spine in ["top", "right"]:
         ax.spines[spine].set_visible(False)
 
@@ -1464,21 +1463,21 @@ def render_price_chart_png(rows: List[dict], png_path: str, title: str) -> None:
     ax.spines["bottom"].set_alpha(0.18)
     ax.tick_params(axis="both", which="both", length=0, pad=8)
 
-    # Limiti asse Y con padding ragionevole
+    # Y-axis limits with a reasonable padding
     y_min = min(ys)
     y_max = max(ys)
     spread = y_max - y_min
     padding = max(10, spread * 0.20 if spread > 0 else 18)
     ax.set_ylim(y_min - padding, y_max + padding)
 
-    # Box statistiche elegante
+    # Elegant statistics box
     avg_price = round(sum(ys) / len(ys), 1)
     stats_txt = (
-        f"Round osservati: {len(points)}\n"
+        f"Rounds observed: {len(points)}\n"
         f"Min: {int(min(ys))} €\n"
         f"Max: {int(max(ys))} €\n"
-        f"Media: {avg_price} €\n"
-        f"Ultimo: {int(ys[-1])} €"
+        f"Average: {avg_price} €\n"
+        f"Latest: {int(ys[-1])} €"
     )
 
     ax.text(
@@ -1496,7 +1495,7 @@ def render_price_chart_png(rows: List[dict], png_path: str, title: str) -> None:
         )
     )
 
-    # Legenda discreta
+    # Discreet legend
     ax.legend(
         frameon=False,
         loc="upper right",
@@ -1576,9 +1575,9 @@ def update_excel_and_chart(excel_path: str, rows: List[dict], chart_png_path: st
         chart = LineChart()
         chart.style = 2
         chart.legend = None
-        chart.title = f"Andamento prezzi RT {route_name}"
-        chart.y_axis.title = "Prezzo (€)"
-        chart.x_axis.title = "Data osservazione"
+        chart.title = f"Round-trip prices {route_name}"
+        chart.y_axis.title = "Price (€)"
+        chart.x_axis.title = "Date observed"
         chart.add_data(data_ref, titles_from_data=True)
         chart.set_categories(cats_ref)
         chart.dataLabels = DataLabelList()
@@ -1619,7 +1618,7 @@ def update_excel_and_chart(excel_path: str, rows: List[dict], chart_png_path: st
     render_price_chart_png(
         rows=sortable_rows,
         png_path=chart_png_path,
-        title=f"Andamento prezzi ROUNDTRIP {route_name}"
+        title=f"ROUND-TRIP prices {route_name}"
     )
 
 
@@ -1636,8 +1635,8 @@ def build_roundtrip_rows_for_round(
     current_global_min: float
 ) -> Tuple[List[Dict], List[Dict], float]:
     """
-    Costruisce tutte le righe da salvare per un round di ricerca.
-    Ritorna:
+    Builds every row to save for one search round.
+    Returns:
     - rows_to_append
     - new_global_min_rows
     - updated_global_min
@@ -1651,7 +1650,7 @@ def build_roundtrip_rows_for_round(
     gr_label = f"{ret} ({gr_dow})"
     round_id = searched_at
 
-    round_prices = [it["prezzo_int"] for it in valid_items if it.get("prezzo_int") is not None]
+    round_prices = [it["price_int"] for it in valid_items if it.get("price_int") is not None]
     if not round_prices:
         return [], [], current_global_min
 
@@ -1662,7 +1661,7 @@ def build_roundtrip_rows_for_round(
     running_min = current_global_min
 
     for item in valid_items:
-        p = item.get("prezzo_int")
+        p = item.get("price_int")
         if p is None:
             continue
 
@@ -1773,7 +1772,7 @@ def is_invalid_session_error(exc: Exception) -> bool:
 
 def pause_bot_after_error(route_name: str, dep: str, ret: str, reason: str, seconds: int = ERROR_PAUSE_SEC) -> None:
     seconds = max(1, int(seconds))
-    log_round_status(route_name, dep, ret, "PAUSE", f"{reason}; riprovo tra {seconds}s")
+    log_round_status(route_name, dep, ret, "PAUSE", f"{reason}; trying again in {seconds}s")
     time.sleep(seconds)
 
 
@@ -1792,19 +1791,19 @@ def load_manual_routes() -> List[Tuple[str, str, str, str, int]]:
 
     for idx, route in enumerate(MANUAL_ROUTES[:3], start=1):
         if len(route) != 5:
-            raise ValueError(f"MANUAL_ROUTES[{idx}] deve avere 5 valori.")
+            raise ValueError(f"MANUAL_ROUTES[{idx}] must have 5 values.")
 
         departure, destination, dep_date, ret_date, threshold = route
         dep_iata = to_iata(departure)
         dst_iata = to_iata(destination)
 
         if len(dep_iata) != 3 or len(dst_iata) != 3:
-            raise ValueError(f"Tratta {idx} non valida: usa codici IATA da 3 lettere.")
+            raise ValueError(f"Route {idx} is not valid: use 3-letter IATA codes.")
 
         dep_dt = datetime.datetime.strptime(dep_date, "%Y-%m-%d").date()
         ret_dt = datetime.datetime.strptime(ret_date, "%Y-%m-%d").date()
         if ret_dt <= dep_dt:
-            raise ValueError(f"Tratta {idx} non valida: ritorno non successivo all'andata.")
+            raise ValueError(f"Route {idx} is not valid: the return is not after the departure.")
 
         routes.append((dep_iata, dst_iata, dep_date, ret_date, int(threshold)))
 
@@ -1817,30 +1816,30 @@ def load_manual_routes() -> List[Tuple[str, str, str, str, int]]:
 def main():
 
     # ============================================================
-    # ROTTE CONFIGURATE DA CODICE
+    # ROUTES SET IN THE CODE
     # ============================================================
 
     routes = load_manual_routes()
 
     if not routes:
-        print("❌ Nessuna rotta configurata in MANUAL_ROUTES.")
+        print("❌ No route in MANUAL_ROUTES.")
         return
 
-    print("✈️ Tratte configurate da codice:")
+    print("✈️ Routes set in the code:")
     for dep, dst, dep_date, ret_date, threshold in routes:
-        print(f"   {dep}-{dst} | {dep_date} -> {ret_date} | soglia {threshold}€")
+        print(f"   {dep}-{dst} | {dep_date} -> {ret_date} | threshold {threshold}€")
 
     # ============================================================
-    # 📁 CARTELLA OUTPUT
+    # 📁 OUTPUT FOLDER
     # ============================================================
 
-    cartella = str(Path.home() / "Desktop" / "BOTFLIGHTS_LOCAL")
-    os.makedirs(cartella, exist_ok=True)
+    output_dir = str(Path.home() / "Desktop" / "BOTFLIGHTS_LOCAL")
+    os.makedirs(output_dir, exist_ok=True)
 
     route_data = {}
 
     # ============================================================
-    # 🔥 SETUP PER OGNI ROTTA
+    # 🔥 SETUP FOR EACH ROUTE
     # ============================================================
 
     for route in routes:
@@ -1851,14 +1850,17 @@ def main():
         dst_iata = to_iata(selected_destination)
         rk = route_key(dep_iata, dst_iata)
 
-        excel_path = os.path.join(cartella, f"Dati voli ROUNDTRIP {rk}.xlsx")
-        chart_png_path = os.path.join(cartella, f"price_chart_roundtrip_{rk}.png")
+        excel_path = os.path.join(output_dir, f"Round-trip fares {rk}.xlsx")
+        earlier_path = os.path.join(output_dir, f"Dati voli ROUNDTRIP {rk}.xlsx")  # name used by older versions
+        if os.path.exists(earlier_path) and not os.path.exists(excel_path):
+            os.rename(earlier_path, excel_path)
+        chart_png_path = os.path.join(output_dir, f"price_chart_roundtrip_{rk}.png")
 
         existing_rows = load_existing_rows(excel_path)
         stats = summarize_existing_data(existing_rows)
 
         existing_min = stats.get("min_round_price")
-        prezzo_min = float(existing_min) if existing_min else float(selected_threshold)
+        lowest_price = float(existing_min) if existing_min else float(selected_threshold)
         current_round_count = int(stats.get("round_count") or 0)
 
         base_dep_dt = datetime.datetime.strptime(selected_departure_date, "%Y-%m-%d").date()
@@ -1877,7 +1879,7 @@ def main():
             "excel": excel_path,
             "png": chart_png_path,
             "rows": existing_rows,
-            "prezzo_min": prezzo_min,
+            "lowest_price": lowest_price,
             "checks": 0,
             "last_ml_prediction_round_count": current_round_count - (current_round_count % 200),
             "last_low_price_alert_check": -LOW_PRICE_ALERT_COOLDOWN_CHECKS,
@@ -1887,13 +1889,13 @@ def main():
         }
 
     # ============================================================
-    # 🔥 DRIVER (UNO SOLO → più efficiente)
+    # 🔥 DRIVER (ONLY ONE → more efficient)
     # ============================================================
 
     driver, wait = restart_driver()
 
     route_keys = list(route_data.keys())
-    conta = 0
+    iteration = 0
 
     notify_startup_once()
 
@@ -1906,7 +1908,7 @@ def main():
         while True:
 
             try:
-                # 🔥 SCEGLIE UNA ROTTA RANDOM TRA LE 3
+                # 🔥 PICKS A RANDOM ROUTE
                 now_mono = time.monotonic()
                 available_route_keys = [
                     key for key in route_keys
@@ -1915,7 +1917,7 @@ def main():
                 if not available_route_keys:
                     next_available = min(float(route_data[key].get("cooldown_until", 0.0)) for key in route_keys)
                     sleep_for = max(5, int(next_available - now_mono))
-                    print(f"🧊 Tutte le tratte sono in cooldown captcha. Attendo {sleep_for}s.")
+                    print(f"🧊 Every route is cooling down after a captcha. Waiting {sleep_for}s.")
                     time.sleep(sleep_for)
                     continue
 
@@ -1931,7 +1933,7 @@ def main():
                 excel_path = data["excel"]
                 chart_png_path = data["png"]
                 existing_rows = data["rows"]
-                prezzo_min = data["prezzo_min"]
+                lowest_price = data["lowest_price"]
                 route_checks = int(data.get("checks", 0)) + 1
                 data["checks"] = route_checks
 
@@ -1939,7 +1941,7 @@ def main():
                 # 🔥 RANDOM DATE SEARCH
                 # ============================================================
 
-                if conta == 0:
+                if iteration == 0:
                     dep = data["dep_date"]
                     ret = data["ret_date"]
                 else:
@@ -1956,7 +1958,7 @@ def main():
                     ret = ret_dt.strftime("%Y-%m-%d")
 
                 url = build_kayak_url(selected_departure, selected_destination, dep, ret)
-                print(f"[{conta}] {rk} → {url}")
+                print(f"[{iteration}] {rk} → {url}")
 
                 if not has_internet_connection():
                     wait_until_connection_restored(rk, dep, ret)
@@ -1965,19 +1967,19 @@ def main():
                     driver.get(url)
                 except WebDriverException as e:
                     if is_invalid_session_error(e):
-                        log_round_status(rk, dep, ret, "DRIVER_RESTART", "sessione Selenium non valida, riavvio ChromeDriver")
+                        log_round_status(rk, dep, ret, "DRIVER_RESTART", "invalid Selenium session, restarting ChromeDriver")
                         driver, wait = restart_driver(driver)
-                        pause_bot_after_error(rk, dep, ret, "sessione Selenium persa", DRIVER_RESTART_PAUSE_SEC)
-                        conta += 1
+                        pause_bot_after_error(rk, dep, ret, "Selenium session lost", DRIVER_RESTART_PAUSE_SEC)
+                        iteration += 1
                         continue
                     if is_connectivity_error(e) or not has_internet_connection():
                         wait_until_connection_restored(rk, dep, ret)
-                        conta += 1
+                        iteration += 1
                         continue
                     log_round_status(rk, dep, ret, "WEBDRIVER_ERROR", str(e).splitlines()[0])
                     driver, wait = restart_driver(driver)
-                    pause_bot_after_error(rk, dep, ret, "errore Selenium recuperabile")
-                    conta += 1
+                    pause_bot_after_error(rk, dep, ret, "recoverable Selenium error")
+                    iteration += 1
                     continue
                 time.sleep(3)
 
@@ -1988,17 +1990,17 @@ def main():
                     if valid_items:
                         log_round_status(
                             rk, dep, ret, "CAPTCHA_WITH_RESULTS",
-                            f"captcha presente ma risultati leggibili: salvo {len(valid_items)} voli"
+                            f"captcha shown but results readable: saving {len(valid_items)} flights"
                         )
-                        put_route_in_captcha_cooldown(route_data, rk, "risultati leggibili con captcha")
+                        put_route_in_captcha_cooldown(route_data, rk, "results readable with a captcha")
                     else:
                         if handle_captcha_if_present(driver, rk):
                             if is_captcha_page(driver):
-                                log_round_status(rk, dep, ret, "CAPTCHA_TIMEOUT", "captcha non risolto entro il timeout")
-                                put_route_in_captcha_cooldown(route_data, rk, "timeout captcha iniziale")
-                                conta += 1
+                                log_round_status(rk, dep, ret, "CAPTCHA_TIMEOUT", "captcha not solved before the timeout")
+                                put_route_in_captcha_cooldown(route_data, rk, "first captcha timeout")
+                                iteration += 1
                                 continue
-                            log_round_status(rk, dep, ret, "CAPTCHA_OK", "captcha risolto, riprendo il controllo")
+                            log_round_status(rk, dep, ret, "CAPTCHA_OK", "captcha solved, checking again")
 
                 if not valid_items:
                     try:
@@ -2007,58 +2009,58 @@ def main():
                     except TimeoutException:
                         if not has_internet_connection():
                             wait_until_connection_restored(rk, dep, ret)
-                            conta += 1
+                            iteration += 1
                             continue
                         if is_captcha_page(driver):
                             valid_items = collect_valid_items_best_effort(driver)
                             if valid_items:
                                 log_round_status(
                                     rk, dep, ret, "CAPTCHA_WITH_RESULTS",
-                                    f"captcha presente dopo timeout, ma risultati leggibili: salvo {len(valid_items)} voli"
+                                    f"captcha shown after the timeout, but results readable: saving {len(valid_items)} flights"
                                 )
-                                put_route_in_captcha_cooldown(route_data, rk, "risultati leggibili dopo captcha")
+                                put_route_in_captcha_cooldown(route_data, rk, "results readable after the captcha")
                             elif handle_captcha_if_present(driver, rk):
                                 if is_captcha_page(driver):
-                                    log_round_status(rk, dep, ret, "CAPTCHA_TIMEOUT", "blocco captcha durante il caricamento risultati")
-                                    put_route_in_captcha_cooldown(route_data, rk, "timeout captcha caricamento risultati")
-                                    conta += 1
+                                    log_round_status(rk, dep, ret, "CAPTCHA_TIMEOUT", "captcha block while loading the results")
+                                    put_route_in_captcha_cooldown(route_data, rk, "captcha timeout while loading the results")
+                                    iteration += 1
                                     continue
                                 accept_cookies_best_effort(driver)
                                 try:
                                     wait_for_results(driver, wait)
                                     time.sleep(2)
                                 except TimeoutException:
-                                    log_round_status(rk, dep, ret, "TIMEOUT", "risultati non trovati dopo la risoluzione captcha")
-                                    conta += 1
+                                    log_round_status(rk, dep, ret, "TIMEOUT", "results not found after solving the captcha")
+                                    iteration += 1
                                     continue
                         else:
-                            log_round_status(rk, dep, ret, "TIMEOUT", "risultati non trovati / pagina bloccata")
-                            conta += 1
+                            log_round_status(rk, dep, ret, "TIMEOUT", "results not found / page blocked")
+                            iteration += 1
                             continue
                     except WebDriverException as e:
                         if is_invalid_session_error(e):
-                            log_round_status(rk, dep, ret, "DRIVER_RESTART", "sessione Selenium persa durante il caricamento risultati")
+                            log_round_status(rk, dep, ret, "DRIVER_RESTART", "Selenium session lost while loading the results")
                             driver, wait = restart_driver(driver)
-                            pause_bot_after_error(rk, dep, ret, "sessione Selenium persa durante il caricamento", DRIVER_RESTART_PAUSE_SEC)
-                            conta += 1
+                            pause_bot_after_error(rk, dep, ret, "Selenium session lost while loading", DRIVER_RESTART_PAUSE_SEC)
+                            iteration += 1
                             continue
                         if is_connectivity_error(e) or not has_internet_connection():
                             wait_until_connection_restored(rk, dep, ret)
-                            conta += 1
+                            iteration += 1
                             continue
                         log_round_status(rk, dep, ret, "WEBDRIVER_ERROR", str(e).splitlines()[0])
                         driver, wait = restart_driver(driver)
-                        pause_bot_after_error(rk, dep, ret, "errore Selenium durante il caricamento risultati")
-                        conta += 1
+                        pause_bot_after_error(rk, dep, ret, "Selenium error while loading the results")
+                        iteration += 1
                         continue
 
                 if not valid_items:
                     try:
                         valid_items = collect_valid_items_best_effort(driver)
                     except Exception as e:
-                        log_round_status(rk, dep, ret, "ERROR", f"errore parsing: {e}")
-                        pause_bot_after_error(rk, dep, ret, "errore parsing risultati", DRIVER_RESTART_PAUSE_SEC)
-                        conta += 1
+                        log_round_status(rk, dep, ret, "ERROR", f"parsing error: {e}")
+                        pause_bot_after_error(rk, dep, ret, "error while parsing the results", DRIVER_RESTART_PAUSE_SEC)
+                        iteration += 1
                         continue
 
                 observation_added = False
@@ -2067,16 +2069,16 @@ def main():
 
                 if valid_items:
                     now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    current_round_min = min(it["prezzo_int"] for it in valid_items if it.get("prezzo_int") is not None)
+                    current_round_min = min(it["price_int"] for it in valid_items if it.get("price_int") is not None)
                     low_price_signal = detect_low_price_signal(existing_rows, current_round_min)
 
-                    rows_to_append, round_new_min_rows, prezzo_min = build_roundtrip_rows_for_round(
+                    rows_to_append, round_new_min_rows, lowest_price = build_roundtrip_rows_for_round(
                         valid_items,
                         rk,
                         dep,
                         ret,
                         now,
-                        prezzo_min,
+                        lowest_price,
                     )
 
                     if rows_to_append:
@@ -2086,7 +2088,7 @@ def main():
                     if round_new_min_rows:
                         new_min_rows.extend(round_new_min_rows)
                 else:
-                    log_round_status(rk, dep, ret, "EMPTY", "nessun volo valido estratto")
+                    log_round_status(rk, dep, ret, "EMPTY", "no valid flight found")
 
                 # ============================================================
                 # 🔥 UPDATE + ML
@@ -2095,7 +2097,7 @@ def main():
                 if observation_added:
 
                     update_excel_and_chart(excel_path, existing_rows, chart_png_path, rk)
-                    detail = f"osservazioni={len(valid_items)}"
+                    detail = f"observations={len(valid_items)}"
                     if low_price_signal:
                         detail += f", round_min={low_price_signal['candidate_price']}€"
                     log_round_status(rk, dep, ret, "OK", detail)
@@ -2127,7 +2129,7 @@ def main():
                         data["last_low_price_alert_value"] = low_price_signal["candidate_price"]
 
                 # ============================================================
-                # 🔥 NUOVI MINIMI
+                # 🔥 NEW LOWEST PRICES
                 # ============================================================
 
                 for row in new_min_rows:
@@ -2139,13 +2141,13 @@ def main():
                     pushover_send(msg, attachment_path=chart_png_path)
 
                 # ============================================================
-                # 🔥 UPDATE DATI
+                # 🔥 DATA UPDATE
                 # ============================================================
 
                 route_data[rk]["rows"] = existing_rows
-                route_data[rk]["prezzo_min"] = prezzo_min
+                route_data[rk]["lowest_price"] = lowest_price
 
-                conta += 1
+                iteration += 1
                 time.sleep(random.randint(LOOP_SLEEP_MIN_SEC, LOOP_SLEEP_MAX_SEC))
 
             except KeyboardInterrupt:
@@ -2159,8 +2161,8 @@ def main():
                     driver, wait = restart_driver(driver)
                 except Exception as restart_error:
                     log_round_status(err_rk, err_dep, err_ret, "DRIVER_RESTART_FAILED", str(restart_error).splitlines()[0])
-                pause_bot_after_error(err_rk, err_dep, err_ret, "errore imprevisto recuperabile")
-                conta += 1
+                pause_bot_after_error(err_rk, err_dep, err_ret, "recoverable unexpected error")
+                iteration += 1
                 continue
 
     finally:

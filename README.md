@@ -1,102 +1,64 @@
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/cover-dark.webp"><img src="docs/cover-light.webp" alt="Lowest round-trip fare from São Paulo to Cancún over four weeks of searches, with the minimum of 329 euros marked" width="100%"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/cover-dark.svg"><img src="docs/cover-light.svg" alt="A globe with six routes leaving São Paulo, and the lowest fare found for each: Salvador 145 euros, Manaus 196, Cancún 329, Mexico City 362, Guatemala City 635, Liberia 1,051" width="100%"></picture>
 
-# Automated Flight Deal Finder & Price Intelligence System
+# Automated Flight Deal Finder
 
-A Python project for automated round-trip flight monitoring, historical fare analysis, price intelligence, and deal alerts.
+It searches the same round trips again and again, remembers every fare it sees, and sends a message to your phone
+when a price is low *for that route*, not just low.
 
-The system collects flight observations through browser automation, stores historical results, evaluates price/quality trade-offs, and uses historical data to support price forecasting and low-fare detection.
+Between April and May 2026 it collected **319,754 fares** on six routes from São Paulo. Everything on this page comes
+from those searches, which are in [`results/`](results).
 
-## Features
+| Route | Fares seen | Days covered | Lowest round trip |
+|---|---:|---:|---:|
+| Salvador (SSA) | 10,337 | 4 | **€145** |
+| Manaus (MAO) | 48,236 | 17 | **€196** |
+| Cancún (CUN) | 107,114 | 27 | **€329** |
+| Mexico City (MEX) | 107,447 | 27 | **€362** |
+| Guatemala City (GUA) | 43,104 | 24 | **€635** |
+| Liberia, Costa Rica (LIR) | 3,516 | 3 | **€1,051** |
 
-- Automated round-trip flight searches with Selenium
-- Configurable departure/return date windows
-- Route-specific historical observations
-- Price and itinerary-duration filtering
-- Quality/price scoring
-- Historical fare analysis
-- Linear-regression-based price forecasting
-- Low-price detection using accumulated observations
-- Excel reports and summary sheets
-- Price charts
-- Optional Pushover notifications
-- Configurable headless browser mode
-- Desktop search UI with airport lookup and date selection
-- Connectivity, CAPTCHA, stale-element, and browser-session handling
+## Moving by one day changes the price
 
-## Architecture
+Each square is a pair of dates for the same trip. The bot moves the departure and the return around the dates you
+ask for, and finds the cheap corner by itself.
 
-```text
-Search Configuration / UI
-          ↓
-Selenium Flight Collection
-          ↓
-Filtering & Normalization
-          ↓
-Historical Observations
-          ↓
-Price Analysis / Forecasting
-          ↓
-Excel + Charts + Deal Alerts
-```
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/fares-dark.svg"><img src="docs/fares-light.svg" alt="Lowest fare from São Paulo to Cancún for every pair of departure and return dates; the cheapest is 329 euros, out on 30 July and back on 6 August" width="100%"></picture>
 
-## Tech Stack
+## How it works
 
-- Python
-- Selenium
-- NumPy
-- scikit-learn
-- Matplotlib
-- OpenPyXL
-- Tkinter / tkcalendar
-- Pushover API
+1. **Search.** Selenium opens the results page for each pair of dates, waits for the fares to load and reads them. If the
+   site asks to prove you are human, the bot stops and waits for you.
+2. **Filter.** Flights that take too long are dropped, and the others get a score that weighs price against duration.
+3. **Remember.** Every fare goes into an Excel file per route, with a summary and a
+   [price chart](results/price_chart_roundtrip_GRU-MEX.png).
+4. **Judge.** A fare triggers an alert when it is in the cheapest 10% of the route's history, and either at
+   least 6% below the average or a new minimum.
+5. **Estimate.** A linear regression on the days left before the flight, blended with the recent prices, gives an
+   estimate for 30, 14 and 7 days before departure, with a confidence level.
 
-## Project Structure
-
-```text
-automated-flight-deal-finder/
-├── flight_deal_finder.py
-├── flight_utils.py
-├── notifications.py
-├── search_ui.py
-├── requirements.txt
-├── .env.example
-├── .gitignore
-└── README.md
-```
-
-## Setup
-
-Create and activate a virtual environment:
+## Run it
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-Install dependencies:
-
-```bash
+python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
-```
-
-For optional Pushover notifications, configure environment variables using `.env.example` as a reference. Never commit real API credentials.
-
-Run the main monitoring script:
-
-```bash
 python flight_deal_finder.py
 ```
 
+Set up to three routes in `MANUAL_ROUTES`, at the top of `flight_deal_finder.py`. Phone notifications use
+[Pushover](https://pushover.net) and are optional: copy `.env.example` and add your keys. `search_ui.py` is a small
+window to look up airports and pick dates.
+
+| File | Contents |
+|---|---|
+| `flight_deal_finder.py` | Search, filters, history, forecast, alerts and Excel reports |
+| `flight_utils.py`, `notifications.py` | Dates, browser helpers and messages |
+| `search_ui.py` | Window with airport search and calendar |
+| `results/` | The collected fares and charts |
+
 ## Notes
 
-The project relies on browser automation and external website structure, so selectors and scraping behavior may require maintenance when third-party interfaces change. Automated access should always respect the relevant website's terms and applicable usage restrictions.
+The bot reads a website built for people, so it may need small fixes when that site changes. Automated access must respect
+the terms of the site you use. The forecast is an experiment on the collected prices and does not guarantee future
+fares.
 
-The forecasting component is intended as a decision-support experiment based on collected historical observations; it does not guarantee future airfare movements.
-
-## Security
-
-Credentials are not included in this public version. Notification credentials are loaded from environment variables.
-
-## Disclaimer
-
-This repository is an independent educational and portfolio project. It is not affiliated with or endorsed by Kayak or any airline, booking platform, or travel provider.
+An independent educational project, not affiliated with Kayak or any airline or travel provider.
