@@ -1,3 +1,5 @@
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/cover-dark.webp"><img src="docs/cover-light.webp" alt="Lowest round-trip fare from São Paulo to Cancún over four weeks of searches, with the minimum of 329 euros marked" width="100%"></picture>
+
 # Automated Flight Deal Finder & Price Intelligence System
 
 A Python project for automated round-trip flight monitoring, historical fare analysis, price intelligence, and deal alerts.
